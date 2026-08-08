@@ -1,0 +1,333 @@
+// Purpose Discovery Platform (PDP) - Database Schema
+//
+// Discovery One (Gift Discovery) is the only fully-implemented discovery.
+// The schema is intentionally shaped so Discoveries Two through Six can be
+// added later without altering the four permanently-frozen evidence
+// domains or the evidence-based purpose hypothesis framework.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum Role {
+  PARTICIPANT
+  ADMIN
+}
+
+enum OrganizationType {
+  INDIVIDUAL
+  CHURCH
+  UNIVERSITY
+  MISSION_ORGANIZATION
+  BUSINESS
+  EXECUTIVE_COACH
+  LEADERSHIP_TRAINER
+  CHRISTIAN_SCHOOL
+  CAREER_COACH
+}
+
+// The four evidence domains are permanently frozen at the architecture
+// level. New domains must never be added; only their relative weighting
+// (see ScoringWeight) is configurable.
+enum EvidenceDomainKey {
+  SELF
+  HISTORICAL
+  EXTERNAL
+  PRACTICAL
+}
+
+enum DiscoveryType {
+  GIFT_DISCOVERY
+  PURPOSE_DISCOVERY
+  CALLING_DISCOVERY
+  LIFE_ALIGNMENT
+  KINGDOM_IMPACT
+  GROWTH_DASHBOARD
+}
+
+enum AssessmentStatus {
+  IN_PROGRESS
+  COMPLETED
+  ABANDONED
+}
+
+enum EvidenceLevel {
+  WEAK
+  EMERGING
+  STRONG
+  EXCEPTIONAL
+}
+
+enum ConfidenceLevel {
+  LOW
+  MODERATE
+  HIGH
+  VERY_HIGH
+}
+
+// ---------------------------------------------------------------------------
+// Identity & Organizations
+// ---------------------------------------------------------------------------
+
+model Organization {
+  id        String           @id @default(cuid())
+  name      String
+  type      OrganizationType @default(INDIVIDUAL)
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+
+  users User[]
+
+  @@map("organizations")
+}
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  name         String
+  googleId     String?  @unique
+  passwordHash String? // dev-only credential login; null when a user only ever used Google OAuth
+  role         Role     @default(PARTICIPANT)
+
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+
+  assessments      Assessment[]
+  createdQuestions Question[]      @relation("QuestionCreatedBy")
+  updatedWeights   ScoringWeight[] @relation("ScoringWeightUpdatedBy")
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("users")
+}
+
+// ---------------------------------------------------------------------------
+// Gift taxonomy (extensible) & evidence domains (frozen)
+// ---------------------------------------------------------------------------
+
+model Gift {
+  id          String   @id @default(cuid())
+  key         String   @unique // e.g. "leadership" - stable machine key
+  name        String
+  description String   @db.Text
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  questions      Question[]
+  giftScores     GiftScore[]
+  scoringWeights ScoringWeight[]
+  profile        GiftProfile?
+
+  @@map("gifts")
+}
+
+// Narrative content for a gift: evidence-level descriptions, shadow
+// strengths, development advice, and suggested expressions. Kept as
+// structured JSON so admins can edit copy without schema changes.
+model GiftProfile {
+  id     String @id @default(cuid())
+  giftId String @unique
+  gift   Gift   @relation(fields: [giftId], references: [id], onDelete: Cascade)
+
+  // Record<EvidenceLevel, { title: string; narrative: string; exemplars: string[] }>
+  evidenceLevelNarratives Json
+
+  // { overuse: string[]; risks: string[]; developmentAdvice: string[] }
+  shadowStrengths Json
+
+  ministryExpressions     Json // string[]
+  professionalExpressions Json // string[]
+  volunteerExpressions    Json // string[]
+  leadershipOpportunities Json // string[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("gift_profiles")
+}
+
+model EvidenceDomain {
+  id            String            @id @default(cuid())
+  key           EvidenceDomainKey @unique
+  name          String
+  description   String            @db.Text
+  defaultWeight Float             @default(0.25)
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+
+  questions      Question[]
+  scoringWeights ScoringWeight[]
+
+  @@map("evidence_domains")
+}
+
+// ---------------------------------------------------------------------------
+// Question bank
+// ---------------------------------------------------------------------------
+
+model Question {
+  id              String  @id @default(cuid())
+  giftId          String
+  gift            Gift    @relation(fields: [giftId], references: [id])
+  domainId        String
+  domain          EvidenceDomain @relation(fields: [domainId], references: [id])
+  text            String  @db.Text
+  isReverseScored Boolean @default(false)
+  isActive        Boolean @default(true)
+
+  createdById String?
+  createdBy   User?   @relation("QuestionCreatedBy", fields: [createdById], references: [id])
+
+  responses            Response[]
+  assessmentQuestions  AssessmentQuestion[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([giftId, domainId, isActive])
+  @@map("questions")
+}
+
+// Configurable evidence-domain weighting. A row with giftId = null is the
+// global default (25/25/25/25 out of the box); a row with a giftId
+// overrides the default for that specific gift.
+model ScoringWeight {
+  id       String          @id @default(cuid())
+  giftId   String?
+  gift     Gift?           @relation(fields: [giftId], references: [id])
+  domainId String
+  domain   EvidenceDomain  @relation(fields: [domainId], references: [id])
+  weight   Float
+
+  updatedById String?
+  updatedBy   User?   @relation("ScoringWeightUpdatedBy", fields: [updatedById], references: [id])
+
+  updatedAt DateTime @updatedAt
+  createdAt DateTime @default(now())
+
+  @@unique([giftId, domainId])
+  @@map("scoring_weights")
+}
+
+// ---------------------------------------------------------------------------
+// Assessment instances
+// ---------------------------------------------------------------------------
+
+model Assessment {
+  id            String            @id @default(cuid())
+  userId        String
+  user          User              @relation(fields: [userId], references: [id])
+  discoveryType DiscoveryType     @default(GIFT_DISCOVERY)
+  status        AssessmentStatus  @default(IN_PROGRESS)
+
+  startedAt   DateTime  @default(now())
+  completedAt DateTime?
+
+  assessmentQuestions AssessmentQuestion[]
+  responses           Response[]
+  giftScores          GiftScore[]
+  confidenceScore     PurposeConfidenceScore?
+  report              Report?
+
+  @@index([userId, status])
+  @@map("assessments")
+}
+
+// The fixed, randomly-drawn set of questions belonging to one assessment
+// instance (40 total: 10 per gift for Discovery One).
+model AssessmentQuestion {
+  id           String     @id @default(cuid())
+  assessmentId String
+  assessment   Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  questionId   String
+  question     Question   @relation(fields: [questionId], references: [id])
+  orderIndex   Int
+
+  @@unique([assessmentId, questionId])
+  @@map("assessment_questions")
+}
+
+model Response {
+  id           String     @id @default(cuid())
+  assessmentId String
+  assessment   Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  questionId   String
+  question     Question   @relation(fields: [questionId], references: [id])
+  value        Int // raw Likert response, 1-5, as answered (reverse-scoring applied at scoring time)
+  createdAt    DateTime   @default(now())
+
+  @@unique([assessmentId, questionId])
+  @@map("responses")
+}
+
+// ---------------------------------------------------------------------------
+// Results
+// ---------------------------------------------------------------------------
+
+model GiftScore {
+  id           String     @id @default(cuid())
+  assessmentId String
+  assessment   Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  giftId       String
+  gift         Gift       @relation(fields: [giftId], references: [id])
+
+  selfScore       Float // 1-5 mean of Self Evidence items (reverse-scoring applied)
+  historicalScore Float
+  externalScore   Float
+  practicalScore  Float
+
+  weightedScore  Float // weighted composite, 1-5 scale
+  domainSpread   Float // max domain score - min domain score; used for cross-domain agreement
+  evidenceLevel  EvidenceLevel
+  rank           Int // 1 = strongest evidence among the gifts in this assessment
+
+  createdAt DateTime @default(now())
+
+  @@unique([assessmentId, giftId])
+  @@map("gift_scores")
+}
+
+model PurposeConfidenceScore {
+  id           String     @id @default(cuid())
+  assessmentId String     @unique
+  assessment   Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  score Float // 0-100 composite
+  level ConfidenceLevel
+
+  consistencyFactor           Float // 0-100: agreement among same-direction items within a gift
+  crossDomainAgreementFactor  Float // 0-100: how closely the 4 domain scores for the top gift agree
+  externalConfirmationFactor  Float // 0-100: strength of External Evidence for the top gift
+  practicalFruitFactor        Float // 0-100: strength of Practical Evidence for the top gift
+  reliabilityFactor           Float // 0-100: split-half reliability estimate across the top gift's items
+
+  explanation String @db.Text
+
+  createdAt DateTime @default(now())
+
+  @@map("purpose_confidence_scores")
+}
+
+model Report {
+  id           String     @id @default(cuid())
+  assessmentId String     @unique
+  assessment   Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+
+  filePath    String
+  generatedAt DateTime  @default(now())
+  emailedAt   DateTime?
+
+  @@map("reports")
+}
